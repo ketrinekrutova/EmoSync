@@ -1,14 +1,14 @@
 """Builds the text reports shown to admins and members.
 
-Aggregate reports never include names. Names only ever show up in the
-"who hasn't answered yet" list (operational, not personal), in the
-red-flag blocks, and in the opt-in "detail" breakdowns, by design.
+Aggregate reports never include names. Names and individual answers only
+appear for responses that meet the red-signal rules.
 
 The lead never takes the survey themselves (see scheduler.send_survey_to_user),
 so they are excluded from roster/answered counts everywhere here.
 """
 
 import aiosqlite
+from datetime import timedelta
 
 from emosync import db, risk, texts, utils
 
@@ -69,9 +69,6 @@ async def build_today_report(team: aiosqlite.Row) -> str:
     members = _non_admin(await db.get_team_members(team["id"]))
     responses = await db.get_responses_for_day(team["id"], day)
     completed = _complete(responses)
-    answered_ids = {r["user_id"] for r in completed}
-    not_answered = [m for m in members if m["tg_id"] not in answered_ids]
-
     mood_counts = {0: 0, 1: 0, 2: 0}
     load_counts = {0: 0, 1: 0, 2: 0}
     blockers_count = 0
@@ -99,10 +96,6 @@ async def build_today_report(team: aiosqlite.Row) -> str:
         _atmosphere_line(signals),
     ]
 
-    if not_answered:
-        names = ", ".join(m["name"] for m in not_answered)
-        lines += ["", f"Ещё не ответили: {names}"]
-
     red_rows = await _red_rows(completed)
     if red_rows:
         lines += ["", "🔴 Стоит поговорить в первую очередь:"]
@@ -126,11 +119,12 @@ async def build_today_detail(team: aiosqlite.Row) -> str:
     day = utils.today_str()
     responses = await db.get_responses_for_day(team["id"], day)
     completed = _complete(responses)
-    if not completed:
-        return f"Пока никто не ответил в «{team['name']}» сегодня."
+    red_rows = await _red_rows(completed)
+    if not red_rows:
+        return f"В «{team['name']}» сегодня нет красных сигналов. Индивидуальные ответы скрыты."
 
     blocks = [f"🔍 Подробно за сегодня - «{team['name']}»"]
-    for r in sorted(completed, key=lambda x: x["name"]):
+    for r in sorted(red_rows, key=lambda x: x["name"]):
         mark = await _detail_mark(r)
         avg = risk.average(r)
         blocks.append(
@@ -145,8 +139,19 @@ async def build_today_detail(team: aiosqlite.Row) -> str:
     return "\n\n".join(blocks)
 
 
-async def build_week_report_admin(team: aiosqlite.Row) -> str:
-    start, end = utils.week_bounds()
+def _week_period(completed_period: bool) -> tuple[str, str]:
+    today = utils.now().date()
+    start_day = today - timedelta(days=today.weekday())
+    if completed_period:
+        start_day -= timedelta(days=7)
+        end_day = start_day + timedelta(days=6)
+    else:
+        end_day = today
+    return start_day.isoformat(), end_day.isoformat()
+
+
+async def build_week_report_admin(team: aiosqlite.Row, completed_period: bool = False) -> str:
+    start, end = _week_period(completed_period)
     responses = await db.get_responses_for_range(team["id"], start, end)
     completed = _complete(responses)
     signals = await _signal_counts(completed)
@@ -171,8 +176,8 @@ async def build_week_report_admin(team: aiosqlite.Row) -> str:
     return "\n".join(lines)
 
 
-async def build_week_report_member(team: aiosqlite.Row) -> str:
-    start, end = utils.week_bounds()
+async def build_week_report_member(team: aiosqlite.Row, completed_period: bool = False) -> str:
+    start, end = _week_period(completed_period)
     responses = await db.get_responses_for_range(team["id"], start, end)
     completed = _complete(responses)
 
@@ -198,7 +203,7 @@ async def build_week_report_member(team: aiosqlite.Row) -> str:
 
 
 async def build_month_report_admin(team: aiosqlite.Row) -> str:
-    prefix = utils.month_prefix()
+    prefix = (utils.now().date().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     responses = await db.get_responses_for_month(team["id"], prefix)
     completed = _complete(responses)
     signals = await _signal_counts(completed)
@@ -224,11 +229,15 @@ async def build_month_report_admin(team: aiosqlite.Row) -> str:
 
 
 async def build_month_detail(team: aiosqlite.Row) -> str:
-    prefix = utils.month_prefix()
+    prefix = (utils.now().date().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     responses = await db.get_responses_for_month(team["id"], prefix)
     completed = _complete(responses)
     if not completed:
         return f"В «{team['name']}» пока нет завершённых опросов за этот месяц."
+
+    completed = await _red_rows(completed)
+    if not completed:
+        return f"В «{team['name']}» за {prefix} нет красных сигналов. Индивидуальные ответы скрыты."
 
     per_person: dict[int, list[aiosqlite.Row]] = {}
     names: dict[int, str] = {}

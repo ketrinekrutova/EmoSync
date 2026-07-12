@@ -14,6 +14,8 @@ BTN_PROFILE = "👤 Профиль"
 BTN_SWITCH = "🔀 Сменить команду"
 BTN_CREATE_TEAM = "➕ Создать команду"
 BTN_DETAIL = "🔍 Подробнее"
+BTN_CANCEL = "Отмена"
+BTN_LEAVE = "🚪 Покинуть команду"
 
 # Used only for the very first "create your first team" prompt (welcome
 # message for brand-new users) -- kept icon-free on purpose.
@@ -71,7 +73,34 @@ def detail_kb(kind: str, team_id: int) -> InlineKeyboardMarkup:
     )
 
 
-def profile_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text="✏️ Изменить имя", callback_data="edit_name")]]
-    )
+def profile_kb(allow_leave: bool = True) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text="✏️ Изменить имя", callback_data="edit_name")]]
+    if allow_leave:
+        rows.append([InlineKeyboardButton(text=BTN_LEAVE, callback_data="leave_team")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def cancel_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_CANCEL)]], resize_keyboard=True)
+
+
+def members_manage_kb(team_id: int, members) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text=f"Удалить: {m['name']}", callback_data=f"remove:{team_id}:{m['tg_id']}")]
+        for m in members if m["role"] != "admin"
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def confirm_leave_kb(team_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Да, покинуть", callback_data=f"leave_confirm:{team_id}")],
+        [InlineKeyboardButton(text="Отмена", callback_data="leave_cancel")],
+    ])
+
+
+def confirm_remove_kb(team_id: int, user_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="Да, удалить", callback_data=f"remove_confirm:{team_id}:{user_id}")],
+        [InlineKeyboardButton(text="Отмена", callback_data="remove_cancel")],
+    ])

@@ -11,3 +11,7 @@ class AdminSettings(StatesGroup):
 
 class Profile(StatesGroup):
     new_name = State()
+
+
+class Membership(StatesGroup):
+    remove_member = State()

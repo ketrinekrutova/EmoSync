@@ -33,7 +33,7 @@ START_TEXT = (
     "пока это ещё можно решить одним разговором."
 )
 
-INVALID_INVITE = "Ссылка недействительна. Проверь её у тимлида."
+INVALID_INVITE = "Ссылка недействительна, уже использована или истекла. Попроси тимлида создать новую."
 
 ASK_TEAM_NAME = "Введи название новой команды:"
 
@@ -44,7 +44,7 @@ def admin_team_created(name: str, link: str, survey_time: str) -> str:
     return (
         f"Команда «{name}» создана! 🎉\n\n"
         f"Ссылка для приглашения сотрудников:\n{link}\n\n"
-        f"Опрос будет приходить команде каждый день в {survey_time}. "
+        f"Опрос будет приходить команде по будням в {survey_time}. "
         f"Изменить время можно в меню «⏰ Время опроса»."
     )
 
@@ -85,17 +85,18 @@ INVALID_TIME_FORMAT = "Не похоже на время в формате ЧЧ:
 
 def ask_survey_time_text(team_name: str) -> str:
     return (
-        f'Пришли новое время ежедневного опроса для команды "{team_name}" '
+        f'Пришли новое время опроса по будням для команды "{team_name}" '
         "в формате ЧЧ:ММ (например, 09:30):"
     )
 
 
 def survey_time_updated(team_name: str, hhmm: str) -> str:
-    return f'Готово! Опрос в команде "{team_name}" теперь будет приходить каждый день в {hhmm}.'
+    return f'Готово! Опрос в команде "{team_name}" теперь будет приходить по будням в {hhmm}.'
 
 
 def invite_link_text(team_name: str, link: str) -> str:
-    return f'Ссылка для приглашения в команду "{team_name}":\n{link}'
+    return (f'Одноразовая ссылка для приглашения в команду "{team_name}":\n{link}\n\n'
+            "Она действует 2 минуты и перестанет работать после первого вступления.")
 
 
 def team_header(team_name: str, body: str) -> str:
