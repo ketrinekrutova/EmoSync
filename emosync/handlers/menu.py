@@ -8,7 +8,7 @@ from emosync import config, db, keyboards, reports, states, texts
 
 router = Router()
 
-TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
 async def _answer_long(message: Message, text: str, reply_markup=None) -> None:
@@ -171,9 +171,11 @@ async def set_survey_time(message: Message, state: FSMContext) -> None:
         return
 
     hhmm = (message.text or "").strip()
-    if not TIME_RE.match(hhmm):
+    match = TIME_RE.match(hhmm)
+    if not match:
         await message.answer(texts.INVALID_TIME_FORMAT)
         return
+    hhmm = f"{int(match.group(1)):02d}:{match.group(2)}"
 
     await db.update_survey_time(team["id"], hhmm)
     await state.clear()

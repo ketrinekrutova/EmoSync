@@ -31,23 +31,46 @@ async def prompt_new_name(callback: CallbackQuery, state: FSMContext) -> None:
         return
     await state.set_state(states.Profile.new_name)
     await state.update_data(team_id=active_id)
-    await callback.message.answer("Введи новое имя (оно будет видно только в этой команде):")
+    await callback.message.answer(
+        "Введи новое имя (оно будет видно только в этой команде):",
+        reply_markup=keyboards.cancel_kb(),
+    )
     await callback.answer()
 
 
 @router.message(states.Profile.new_name)
 async def process_new_name(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    team_id = data.get("team_id")
+
+    if message.text == keyboards.BTN_CANCEL:
+        await state.clear()
+        membership = await db.get_membership(message.from_user.id, team_id) if team_id else None
+        await message.answer(
+            "Изменение отменено.",
+            reply_markup=keyboards.build_menu_kb(membership["role"] if membership else "member"),
+        )
+        return
+
     name = (message.text or "").strip()
+    if name in keyboards.MENU_LABELS:
+        await message.answer("Сначала введи имя или нажми «Отмена».", reply_markup=keyboards.cancel_kb())
+        return
     if not name:
         await message.answer(texts.EMPTY_NAME_RETRY)
         return
+    if len(name) > 80:
+        await message.answer("Имя слишком длинное. Используй не больше 80 символов:")
+        return
 
-    data = await state.get_data()
-    team_id = data["team_id"]
     await db.update_membership_name(message.from_user.id, team_id, name)
     await state.clear()
 
-    await message.answer(f"Готово! Теперь в этой команде тебя видно как «{name}».")
+    membership = await db.get_membership(message.from_user.id, team_id)
+    await message.answer(
+        f"Готово! Теперь в этой команде тебя видно как «{name}».",
+        reply_markup=keyboards.build_menu_kb(membership["role"] if membership else "member"),
+    )
 
 
 @router.callback_query(F.data == "leave_team")

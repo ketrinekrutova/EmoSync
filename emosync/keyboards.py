@@ -23,6 +23,13 @@ WELCOME_CREATE_TEAM_TEXT = "Создать команду"
 
 ROLE_LABELS = {"admin": "лид", "member": "участник"}
 
+# Reply-keyboard labels reserved for menu navigation; free-text FSM prompts
+# (team name, rename, etc.) must reject these instead of consuming them as input.
+MENU_LABELS = {
+    BTN_TODAY, BTN_WEEK, BTN_INVITE, BTN_TIME, BTN_MEMBERS,
+    BTN_PROFILE, BTN_SWITCH, BTN_CREATE_TEAM,
+}
+
 
 def create_team_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(

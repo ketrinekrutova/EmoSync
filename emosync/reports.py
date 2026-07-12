@@ -109,7 +109,7 @@ async def build_today_report(team: aiosqlite.Row) -> str:
 async def _detail_mark(row: aiosqlite.Row) -> str:
     evaluated = await risk.evaluate(row["user_id"], row["team_id"], row["day"], row=row)
     _sig, reason = evaluated
-    if reason == "plateau":
+    if reason == "repeated_bad_mark":
         return "📉"
     tier = await risk.display_tier(row["user_id"], row["team_id"], row["day"], row=row, evaluated=evaluated)
     return risk.SIGNAL_EMOJI[tier]
@@ -139,7 +139,7 @@ async def build_today_detail(team: aiosqlite.Row) -> str:
     return "\n\n".join(blocks)
 
 
-def _week_period(completed_period: bool) -> tuple[str, str]:
+def week_period(completed_period: bool) -> tuple[str, str]:
     today = utils.now().date()
     start_day = today - timedelta(days=today.weekday())
     if completed_period:
@@ -151,7 +151,7 @@ def _week_period(completed_period: bool) -> tuple[str, str]:
 
 
 async def build_week_report_admin(team: aiosqlite.Row, completed_period: bool = False) -> str:
-    start, end = _week_period(completed_period)
+    start, end = week_period(completed_period)
     responses = await db.get_responses_for_range(team["id"], start, end)
     completed = _complete(responses)
     signals = await _signal_counts(completed)
@@ -177,7 +177,7 @@ async def build_week_report_admin(team: aiosqlite.Row, completed_period: bool = 
 
 
 async def build_week_report_member(team: aiosqlite.Row, completed_period: bool = False) -> str:
-    start, end = _week_period(completed_period)
+    start, end = week_period(completed_period)
     responses = await db.get_responses_for_range(team["id"], start, end)
     completed = _complete(responses)
 
@@ -235,24 +235,31 @@ async def build_month_detail(team: aiosqlite.Row) -> str:
     if not completed:
         return f"В «{team['name']}» пока нет завершённых опросов за этот месяц."
 
-    completed = await _red_rows(completed)
-    if not completed:
+    red_rows = await _red_rows(completed)
+    if not red_rows:
         return f"В «{team['name']}» за {prefix} нет красных сигналов. Индивидуальные ответы скрыты."
+
+    # Only people with at least one red day get shown in detail, but their
+    # average/day-count must cover the whole month, not just the red days.
+    flagged_ids = {r["user_id"] for r in red_rows}
+    red_days_by_user: dict[int, int] = {}
+    for r in red_rows:
+        red_days_by_user[r["user_id"]] = red_days_by_user.get(r["user_id"], 0) + 1
 
     per_person: dict[int, list[aiosqlite.Row]] = {}
     names: dict[int, str] = {}
     for r in completed:
+        if r["user_id"] not in flagged_ids:
+            continue
         per_person.setdefault(r["user_id"], []).append(r)
         names[r["user_id"]] = r["name"]
 
     lines = [f"🔍 Подробно за месяц ({prefix}) - «{team['name']}»", ""]
     for user_id, rows in sorted(per_person.items(), key=lambda kv: names[kv[0]]):
-        avgs = [risk.average(r) for r in rows]
-        person_avg = sum(avgs) / len(avgs)
-        red_days = len(await _red_rows(rows))
-        flag = f"🔴 {red_days} ред-дн." if red_days else "🟢"
+        person_avg = sum(risk.average(r) for r in rows) / len(rows)
+        red_days = red_days_by_user[user_id]
         lines.append(
-            f"{names[user_id]}: средний балл {person_avg:.1f}  {flag}  (дней: {len(rows)})"
+            f"{names[user_id]}: средний балл {person_avg:.1f}  🔴 {red_days} ред-дн.  (дней: {len(rows)})"
         )
     lines += ["", risk.SCORE_SCALE_EXPLAINER]
     return "\n".join(lines)

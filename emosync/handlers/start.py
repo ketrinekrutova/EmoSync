@@ -38,6 +38,8 @@ async def _start_team_creation(message: Message, state: FSMContext) -> None:
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, command: CommandObject) -> None:
+    # /start is the universal escape hatch - never leave a stale FSM state behind.
+    await state.clear()
     payload = command.args.strip() if command.args else None
 
     if payload:
@@ -82,12 +84,7 @@ async def process_team_name(message: Message, state: FSMContext) -> None:
         await _show_active_team(message, message.from_user.id)
         return
     name = (message.text or "").strip()
-    menu_labels = {
-        keyboards.BTN_TODAY, keyboards.BTN_WEEK, keyboards.BTN_INVITE,
-        keyboards.BTN_TIME, keyboards.BTN_MEMBERS, keyboards.BTN_PROFILE,
-        keyboards.BTN_SWITCH, keyboards.BTN_CREATE_TEAM,
-    }
-    if name in menu_labels:
+    if name in keyboards.MENU_LABELS:
         await message.answer("Сначала введи название команды или нажми «Отмена».", reply_markup=keyboards.cancel_kb())
         return
     if not name:

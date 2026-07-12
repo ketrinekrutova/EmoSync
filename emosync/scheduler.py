@@ -84,29 +84,35 @@ async def send_survey_to_user(bot: Bot, member) -> None:
 async def retry_pending_red_alerts(bot: Bot) -> None:
     """Discover and retry every completed response without a final alert state."""
     for row in await db.get_completed_alert_candidates():
-        signal, reason = await risk.evaluate(
-            row["user_id"], row["team_id"], row["day"], row=row
-        )
-        if signal != "red":
-            # Persist that this completion was evaluated and needs no alert.
-            await db.mark_red_alert_sent(row["user_id"], row["team_id"], row["day"])
-            continue
-        if not await db.claim_red_alert(row["user_id"], row["team_id"], row["day"]):
-            continue
-        details = reports.format_response_details(row)
-        note = (
-            f"Средний балл: {risk.average(row):.1f} из 5. "
-            f"Причина: {reason}."
-        )
-        sent = await _safe_send(
-            bot,
-            row["admin_id"],
-            texts.red_alert(row["team_name"], row["name"], details, note),
-        )
-        if sent:
-            await db.mark_red_alert_sent(row["user_id"], row["team_id"], row["day"])
-        else:
-            await db.release_red_alert(row["user_id"], row["team_id"], row["day"])
+        try:
+            signal, reason = await risk.evaluate(
+                row["user_id"], row["team_id"], row["day"], row=row
+            )
+            if signal != "red":
+                # Persist that this completion was evaluated and needs no alert.
+                await db.mark_red_alert_sent(row["user_id"], row["team_id"], row["day"])
+                continue
+            if not await db.claim_red_alert(row["user_id"], row["team_id"], row["day"]):
+                continue
+            details = reports.format_response_details(row)
+            note = (
+                f"Средний балл: {risk.average(row):.1f} из 5. "
+                f"Причина: {reason}."
+            )
+            sent = await _safe_send(
+                bot,
+                row["admin_id"],
+                texts.red_alert(row["team_name"], row["name"], details, note),
+            )
+            if sent:
+                await db.mark_red_alert_sent(row["user_id"], row["team_id"], row["day"])
+            else:
+                await db.release_red_alert(row["user_id"], row["team_id"], row["day"])
+        except Exception:
+            log.exception(
+                "failed to process red alert for user=%s team=%s day=%s",
+                row["user_id"], row["team_id"], row["day"],
+            )
 
 
 async def dispatch_surveys(bot: Bot) -> None:
@@ -121,11 +127,22 @@ async def dispatch_surveys(bot: Bot) -> None:
     for team in teams:
         members = await db.get_team_members(team["id"])
         for member in members:
-            await send_survey_to_user(bot, member)
+            try:
+                await send_survey_to_user(bot, member)
+            except Exception:
+                log.exception(
+                    "failed to dispatch survey to tg_id=%s team=%s",
+                    member["tg_id"], team["id"],
+                )
 
 
 async def send_weekly_digests(bot: Bot) -> None:
+    week_start, _ = reports.week_period(completed_period=True)
     for team in await db.get_all_teams():
+        if team["created_at"][:10] > week_start:
+            # Team didn't exist for the full reported week yet - skip to its next digest.
+            continue
+
         admin_text = await reports.build_week_report_admin(team, completed_period=True)
         await _safe_send(bot, team["admin_id"], admin_text)
 
