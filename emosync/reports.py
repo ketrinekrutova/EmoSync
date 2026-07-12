@@ -1,0 +1,249 @@
+"""Builds the text reports shown to admins and members.
+
+Aggregate reports never include names. Names only ever show up in the
+"who hasn't answered yet" list (operational, not personal), in the
+red-flag blocks, and in the opt-in "detail" breakdowns, by design.
+
+The lead never takes the survey themselves (see scheduler.send_survey_to_user),
+so they are excluded from roster/answered counts everywhere here.
+"""
+
+import aiosqlite
+
+from emosync import db, risk, texts, utils
+
+
+def _answers_word(n: int) -> str:
+    return utils.ru_plural(n, "ответ", "ответа", "ответов")
+
+
+def _fmt_mood(v: int) -> str:
+    return {0: ":)", 1: ":|", 2: ":("}[v]
+
+
+def _fmt_load(v: int) -> str:
+    return {0: "низкая", 1: "средняя", 2: "высокая"}[v]
+
+
+def format_response_details(row: aiosqlite.Row) -> str:
+    return (
+        f"настроение: {texts.MOOD_LABELS[row['mood']]}\n"
+        f"нагрузка: {texts.LOAD_LABELS[row['load']]}\n"
+        f"трудности: {texts.YES_NO[row['blockers']]}\n"
+        f"нужна помощь: {texts.YES_NO[row['need_help']]}"
+    )
+
+
+def _complete(rows: list[aiosqlite.Row]) -> list[aiosqlite.Row]:
+    return [r for r in rows if db.is_complete(r)]
+
+
+def _non_admin(members: list[aiosqlite.Row]) -> list[aiosqlite.Row]:
+    return [m for m in members if m["role"] != "admin"]
+
+
+async def _signal_counts(rows: list[aiosqlite.Row]) -> dict[str, int]:
+    counts = {"green": 0, "yellow": 0, "red": 0}
+    for r in rows:
+        evaluated = await risk.evaluate(r["user_id"], r["team_id"], r["day"], row=r)
+        tier = await risk.display_tier(r["user_id"], r["team_id"], r["day"], row=r, evaluated=evaluated)
+        counts[tier] += 1
+    return counts
+
+
+def _atmosphere_line(signals: dict[str, int]) -> str:
+    return f"Атмосфера: 🟢 {signals['green']}  🟡 {signals['yellow']}  🔴 {signals['red']}"
+
+
+async def _red_rows(rows: list[aiosqlite.Row]) -> list[aiosqlite.Row]:
+    result = []
+    for r in rows:
+        sig, _reason = await risk.evaluate(r["user_id"], r["team_id"], r["day"], row=r)
+        if sig == "red":
+            result.append(r)
+    return result
+
+
+async def build_today_report(team: aiosqlite.Row) -> str:
+    day = utils.today_str()
+    members = _non_admin(await db.get_team_members(team["id"]))
+    responses = await db.get_responses_for_day(team["id"], day)
+    completed = _complete(responses)
+    answered_ids = {r["user_id"] for r in completed}
+    not_answered = [m for m in members if m["tg_id"] not in answered_ids]
+
+    mood_counts = {0: 0, 1: 0, 2: 0}
+    load_counts = {0: 0, 1: 0, 2: 0}
+    blockers_count = 0
+    need_help_count = 0
+    for r in completed:
+        mood_counts[r["mood"]] += 1
+        load_counts[r["load"]] += 1
+        blockers_count += r["blockers"]
+        need_help_count += r["need_help"]
+
+    signals = await _signal_counts(completed)
+
+    lines = [
+        f"📊 Сегодня в команде «{team['name']}»",
+        "",
+        f"Ответили: {len(completed)} из {len(members)}",
+        "",
+        "Настроение: "
+        f":) {mood_counts[0]}  :| {mood_counts[1]}  :( {mood_counts[2]}",
+        "Нагрузка: "
+        f"низкая {load_counts[0]}  средняя {load_counts[1]}  высокая {load_counts[2]}",
+        f"С трудностями: {blockers_count}",
+        f"Просят помощь: {need_help_count}",
+        "",
+        _atmosphere_line(signals),
+    ]
+
+    if not_answered:
+        names = ", ".join(m["name"] for m in not_answered)
+        lines += ["", f"Ещё не ответили: {names}"]
+
+    red_rows = await _red_rows(completed)
+    if red_rows:
+        lines += ["", "🔴 Стоит поговорить в первую очередь:"]
+        for r in red_rows:
+            details = format_response_details(r).replace("\n", ", ")
+            lines.append(f"- {r['name']}: {details}")
+
+    return "\n".join(lines)
+
+
+async def _detail_mark(row: aiosqlite.Row) -> str:
+    evaluated = await risk.evaluate(row["user_id"], row["team_id"], row["day"], row=row)
+    _sig, reason = evaluated
+    if reason == "plateau":
+        return "📉"
+    tier = await risk.display_tier(row["user_id"], row["team_id"], row["day"], row=row, evaluated=evaluated)
+    return risk.SIGNAL_EMOJI[tier]
+
+
+async def build_today_detail(team: aiosqlite.Row) -> str:
+    day = utils.today_str()
+    responses = await db.get_responses_for_day(team["id"], day)
+    completed = _complete(responses)
+    if not completed:
+        return f"Пока никто не ответил в «{team['name']}» сегодня."
+
+    blocks = [f"🔍 Подробно за сегодня - «{team['name']}»"]
+    for r in sorted(completed, key=lambda x: x["name"]):
+        mark = await _detail_mark(r)
+        avg = risk.average(r)
+        blocks.append(
+            f"{mark} {r['name']}\n"
+            f"настроение: {_fmt_mood(r['mood'])}\n"
+            f"нагрузка: {_fmt_load(r['load'])}\n"
+            f"трудности: {texts.YES_NO[r['blockers']]}\n"
+            f"помощь: {texts.YES_NO[r['need_help']]}\n"
+            f"средний балл: {avg:.1f}"
+        )
+    blocks.append(risk.SCORE_SCALE_EXPLAINER)
+    return "\n\n".join(blocks)
+
+
+async def build_week_report_admin(team: aiosqlite.Row) -> str:
+    start, end = utils.week_bounds()
+    responses = await db.get_responses_for_range(team["id"], start, end)
+    completed = _complete(responses)
+    signals = await _signal_counts(completed)
+
+    lines = [
+        f"📈 Итоги недели ({start} - {end}) для команды «{team['name']}»",
+        "",
+        f"Ответов: {len(completed)}",
+        _atmosphere_line(signals),
+        "",
+    ]
+
+    red_rows = await _red_rows(completed)
+    if red_rows:
+        lines.append("🔴 Красные сигналы по дням:")
+        for r in red_rows:
+            details = format_response_details(r).replace("\n", ", ")
+            lines.append(f"{r['day']} - {r['name']}: {details}")
+    else:
+        lines.append("На этой неделе красных сигналов не было 🎉")
+
+    return "\n".join(lines)
+
+
+async def build_week_report_member(team: aiosqlite.Row) -> str:
+    start, end = utils.week_bounds()
+    responses = await db.get_responses_for_range(team["id"], start, end)
+    completed = _complete(responses)
+
+    if not completed:
+        return (
+            f"На этой неделе в команде «{team['name']}» было немного ответов на опросы. "
+            "Спасибо всем, кто прошёл 🙌 Хороших выходных!"
+        )
+
+    good_mood = sum(1 for r in completed if r["mood"] == 0)
+    good_share = round(100 * good_mood / len(completed))
+
+    lines = [
+        f"🙌 Итоги недели для команды «{team['name']}»",
+        "",
+        f"На этой неделе собрано {len(completed)} {_answers_word(len(completed))} на опросы.",
+        f"У {good_share}% из них было хорошее настроение.",
+        "",
+        "Спасибо, что делитесь - это помогает команде поддерживать друг друга. "
+        "Хороших выходных! 💛",
+    ]
+    return "\n".join(lines)
+
+
+async def build_month_report_admin(team: aiosqlite.Row) -> str:
+    prefix = utils.month_prefix()
+    responses = await db.get_responses_for_month(team["id"], prefix)
+    completed = _complete(responses)
+    signals = await _signal_counts(completed)
+
+    lines = [
+        f"🗓 Итоги месяца ({prefix}) для команды «{team['name']}»",
+        "",
+        f"Ответов: {len(completed)}",
+        _atmosphere_line(signals),
+        "",
+    ]
+
+    red_rows = await _red_rows(completed)
+    if red_rows:
+        lines.append("🔴 Красные сигналы за месяц:")
+        for r in red_rows:
+            details = format_response_details(r).replace("\n", ", ")
+            lines.append(f"{r['day']} - {r['name']}: {details}")
+    else:
+        lines.append("В этом месяце красных сигналов не было 🎉")
+
+    return "\n".join(lines)
+
+
+async def build_month_detail(team: aiosqlite.Row) -> str:
+    prefix = utils.month_prefix()
+    responses = await db.get_responses_for_month(team["id"], prefix)
+    completed = _complete(responses)
+    if not completed:
+        return f"В «{team['name']}» пока нет завершённых опросов за этот месяц."
+
+    per_person: dict[int, list[aiosqlite.Row]] = {}
+    names: dict[int, str] = {}
+    for r in completed:
+        per_person.setdefault(r["user_id"], []).append(r)
+        names[r["user_id"]] = r["name"]
+
+    lines = [f"🔍 Подробно за месяц ({prefix}) - «{team['name']}»", ""]
+    for user_id, rows in sorted(per_person.items(), key=lambda kv: names[kv[0]]):
+        avgs = [risk.average(r) for r in rows]
+        person_avg = sum(avgs) / len(avgs)
+        red_days = len(await _red_rows(rows))
+        flag = f"🔴 {red_days} ред-дн." if red_days else "🟢"
+        lines.append(
+            f"{names[user_id]}: средний балл {person_avg:.1f}  {flag}  (дней: {len(rows)})"
+        )
+    lines += ["", risk.SCORE_SCALE_EXPLAINER]
+    return "\n".join(lines)
