@@ -30,6 +30,16 @@ def last_n_days(day: str, n: int) -> list[str]:
     return [(d - timedelta(days=i)).isoformat() for i in range(n - 1, -1, -1)]
 
 
+def ru_date(iso_day: str) -> str:
+    d = date.fromisoformat(iso_day)
+    return d.strftime("%d.%m.%Y")
+
+
+def ru_month(iso_prefix: str) -> str:
+    d = date.fromisoformat(f"{iso_prefix}-01")
+    return d.strftime("%m.%Y")
+
+
 def ru_plural(n: int, one: str, few: str, many: str) -> str:
     n_abs = abs(n)
     if n_abs % 10 == 1 and n_abs % 100 != 11:

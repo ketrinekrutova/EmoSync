@@ -53,7 +53,7 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject)
 
         tg_id = message.from_user.id
         display_name = message.from_user.full_name or "Без имени"
-        team = await db.consume_invite(payload, tg_id, display_name, ttl_seconds=120)
+        team = await db.consume_invite(payload, tg_id, display_name)
         if team is None:
             await message.answer(texts.INVALID_INVITE)
             return

@@ -17,12 +17,16 @@ def _answers_word(n: int) -> str:
     return utils.ru_plural(n, "ответ", "ответа", "ответов")
 
 
+MOOD_EMOJI = {0: "🙂", 1: "😐", 2: "🙁"}
+LOAD_COLOR = {0: "🟩", 1: "🟨", 2: "🟥"}
+
+
 def _fmt_mood(v: int) -> str:
-    return {0: ":)", 1: ":|", 2: ":("}[v]
+    return MOOD_EMOJI[v]
 
 
 def _fmt_load(v: int) -> str:
-    return {0: "низкая", 1: "средняя", 2: "высокая"}[v]
+    return LOAD_COLOR[v]
 
 
 def format_response_details(row: aiosqlite.Row) -> str:
@@ -51,8 +55,13 @@ async def _signal_counts(rows: list[aiosqlite.Row]) -> dict[str, int]:
     return counts
 
 
-def _atmosphere_line(signals: dict[str, int]) -> str:
-    return f"Атмосфера: 🟢 {signals['green']}  🟡 {signals['yellow']}  🔴 {signals['red']}"
+def _atmosphere_block(signals: dict[str, int]) -> list[str]:
+    return [
+        "Атмосфера:",
+        f"🟢 спокойно - {signals['green']}",
+        f"🟡 требует внимания - {signals['yellow']}",
+        f"🔴 тревожно - {signals['red']}",
+    ]
 
 
 async def _red_rows(rows: list[aiosqlite.Row]) -> list[aiosqlite.Row]:
@@ -86,24 +95,38 @@ async def build_today_report(team: aiosqlite.Row) -> str:
         "",
         f"Ответили: {len(completed)} из {len(members)}",
         "",
-        "Настроение: "
-        f":) {mood_counts[0]}  :| {mood_counts[1]}  :( {mood_counts[2]}",
-        "Нагрузка: "
-        f"низкая {load_counts[0]}  средняя {load_counts[1]}  высокая {load_counts[2]}",
+        "Настроение:",
+        f"🙂 хорошее - {mood_counts[0]}",
+        f"😐 нормальное - {mood_counts[1]}",
+        f"🙁 плохое - {mood_counts[2]}",
+        "",
+        "Нагрузка:",
+        f"🟩 низкая - {load_counts[0]}",
+        f"🟨 средняя - {load_counts[1]}",
+        f"🟥 высокая - {load_counts[2]}",
+        "",
         f"С трудностями: {blockers_count}",
         f"Просят помощь: {need_help_count}",
         "",
-        _atmosphere_line(signals),
+        *_atmosphere_block(signals),
     ]
 
-    red_rows = await _red_rows(completed)
-    if red_rows:
-        lines += ["", "🔴 Стоит поговорить в первую очередь:"]
-        for r in red_rows:
-            details = format_response_details(r).replace("\n", ", ")
-            lines.append(f"- {r['name']}: {details}")
-
     return "\n".join(lines)
+
+
+async def build_today_alert(team: aiosqlite.Row) -> str | None:
+    day = utils.today_str()
+    responses = await db.get_responses_for_day(team["id"], day)
+    completed = _complete(responses)
+    red_rows = await _red_rows(completed)
+    if not red_rows:
+        return None
+
+    blocks = ["🔴 Стоит поговорить в первую очередь:"]
+    for r in red_rows:
+        blocks.append(f"{r['name']}\n{format_response_details(r)}")
+
+    return "\n\n".join(blocks)
 
 
 async def _detail_mark(row: aiosqlite.Row) -> str:
@@ -157,10 +180,11 @@ async def build_week_report_admin(team: aiosqlite.Row, completed_period: bool = 
     signals = await _signal_counts(completed)
 
     lines = [
-        f"📈 Итоги недели ({start} - {end}) для команды «{team['name']}»",
+        f"📈 Итоги недели ({utils.ru_date(start)} - {utils.ru_date(end)}) для команды «{team['name']}»",
         "",
         f"Ответов: {len(completed)}",
-        _atmosphere_line(signals),
+        "",
+        *_atmosphere_block(signals),
         "",
     ]
 
@@ -169,7 +193,7 @@ async def build_week_report_admin(team: aiosqlite.Row, completed_period: bool = 
         lines.append("🔴 Красные сигналы по дням:")
         for r in red_rows:
             details = format_response_details(r).replace("\n", ", ")
-            lines.append(f"{r['day']} - {r['name']}: {details}")
+            lines.append(f"{utils.ru_date(r['day'])} - {r['name']}: {details}")
     else:
         lines.append("На этой неделе красных сигналов не было 🎉")
 
@@ -209,10 +233,11 @@ async def build_month_report_admin(team: aiosqlite.Row) -> str:
     signals = await _signal_counts(completed)
 
     lines = [
-        f"🗓 Итоги месяца ({prefix}) для команды «{team['name']}»",
+        f"🗓 Итоги месяца ({utils.ru_month(prefix)}) для команды «{team['name']}»",
         "",
         f"Ответов: {len(completed)}",
-        _atmosphere_line(signals),
+        "",
+        *_atmosphere_block(signals),
         "",
     ]
 
@@ -221,7 +246,7 @@ async def build_month_report_admin(team: aiosqlite.Row) -> str:
         lines.append("🔴 Красные сигналы за месяц:")
         for r in red_rows:
             details = format_response_details(r).replace("\n", ", ")
-            lines.append(f"{r['day']} - {r['name']}: {details}")
+            lines.append(f"{utils.ru_date(r['day'])} - {r['name']}: {details}")
     else:
         lines.append("В этом месяце красных сигналов не было 🎉")
 
@@ -237,7 +262,7 @@ async def build_month_detail(team: aiosqlite.Row) -> str:
 
     red_rows = await _red_rows(completed)
     if not red_rows:
-        return f"В «{team['name']}» за {prefix} нет красных сигналов. Индивидуальные ответы скрыты."
+        return f"В «{team['name']}» за {utils.ru_month(prefix)} нет красных сигналов. Индивидуальные ответы скрыты."
 
     # Only people with at least one red day get shown in detail, but their
     # average/day-count must cover the whole month, not just the red days.
@@ -254,7 +279,7 @@ async def build_month_detail(team: aiosqlite.Row) -> str:
         per_person.setdefault(r["user_id"], []).append(r)
         names[r["user_id"]] = r["name"]
 
-    lines = [f"🔍 Подробно за месяц ({prefix}) - «{team['name']}»", ""]
+    lines = [f"🔍 Подробно за месяц ({utils.ru_month(prefix)}) - «{team['name']}»", ""]
     for user_id, rows in sorted(per_person.items(), key=lambda kv: names[kv[0]]):
         person_avg = sum(risk.average(r) for r in rows) / len(rows)
         red_days = red_days_by_user[user_id]

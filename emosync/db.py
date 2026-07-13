@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS teams (
     survey_time TEXT NOT NULL DEFAULT '17:00',
     invite_created_at TEXT,
     invite_used_at TEXT,
+    invite_uses INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 
@@ -91,6 +92,8 @@ async def init_db(path: str) -> aiosqlite.Connection:
         await _conn.execute("ALTER TABLE teams ADD COLUMN invite_created_at TEXT")
     if "invite_used_at" not in team_columns:
         await _conn.execute("ALTER TABLE teams ADD COLUMN invite_used_at TEXT")
+    if "invite_uses" not in team_columns:
+        await _conn.execute("ALTER TABLE teams ADD COLUMN invite_uses INTEGER NOT NULL DEFAULT 0")
     delivery_columns = {
         row["name"]
         for row in await (await _conn.execute("PRAGMA table_info(survey_deliveries)")).fetchall()
@@ -314,10 +317,14 @@ async def release_survey_delivery(user_id: int, team_id: int, day: str) -> None:
     await _db().commit()
 
 
+INVITE_TTL_SECONDS = 48 * 3600
+MAX_INVITE_USES = 15
+
+
 async def rotate_invite(team_id: int) -> str:
     code = await generate_unique_code()
     await _db().execute(
-        "UPDATE teams SET code = ?, invite_created_at = ?, invite_used_at = NULL WHERE id = ?",
+        "UPDATE teams SET code = ?, invite_created_at = ?, invite_used_at = NULL, invite_uses = 0 WHERE id = ?",
         (code, datetime.utcnow().isoformat(), team_id),
     )
     await _db().commit()
@@ -325,17 +332,17 @@ async def rotate_invite(team_id: int) -> str:
 
 
 async def consume_invite(
-    code: str, tg_id: int, name: str, now: Optional[datetime] = None, ttl_seconds: int = 120
+    code: str, tg_id: int, name: str, now: Optional[datetime] = None, ttl_seconds: int = INVITE_TTL_SECONDS
 ) -> Optional[aiosqlite.Row]:
     current = now or datetime.utcnow()
     cutoff = (current - timedelta(seconds=ttl_seconds)).isoformat()
     await _db().execute("BEGIN IMMEDIATE")
     try:
         cur = await _db().execute(
-            """UPDATE teams SET invite_used_at = ?
-               WHERE code = ? AND invite_used_at IS NULL
+            """UPDATE teams SET invite_uses = invite_uses + 1, invite_used_at = ?
+               WHERE code = ? AND invite_uses < ?
                  AND invite_created_at IS NOT NULL AND invite_created_at >= ?""",
-            (current.isoformat(), code, cutoff),
+            (current.isoformat(), code, MAX_INVITE_USES, cutoff),
         )
         if cur.rowcount != 1:
             await _db().rollback()

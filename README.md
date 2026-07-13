@@ -50,7 +50,7 @@ A member becomes a red signal after any concerning mark repeats in three consecu
 
 Individual answers and names are visible to the lead only for red signals. All other reporting is aggregate. Team leads do not complete surveys themselves. The MVP uses one shared configured timezone for every team.
 
-Invitation links expire after two minutes or after the first successful join. A lead can generate a fresh link from the menu. Members can leave a team from their profile, and a lead can remove members from the participant list.
+Invitation links expire after 48 hours or after 15 successful joins, whichever comes first. A lead can generate a fresh link from the menu. Members can leave a team from their profile, and a lead can remove members from the participant list.
 
 These rules are product heuristics for MVP testing. They have not been clinically validated and must not be presented as a medical or psychological diagnosis.
 

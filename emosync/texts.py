@@ -1,5 +1,5 @@
-MOOD_LABELS = {0: "хорошее 🙂", 1: "нормальное 😐", 2: "тяжело 🙁"}
-LOAD_LABELS = {0: "низкая 🟢", 1: "средняя 🟡", 2: "высокая 🔴"}
+MOOD_LABELS = {0: "хорошее 🙂", 1: "нормальное 😐", 2: "плохое 🙁"}
+LOAD_LABELS = {0: "низкая 🟩", 1: "средняя 🟨", 2: "высокая 🟥"}
 YES_NO = {1: "да", 0: "нет"}
 
 # One entry per survey question, in the order they are asked.
@@ -95,8 +95,8 @@ def survey_time_updated(team_name: str, hhmm: str) -> str:
 
 
 def invite_link_text(team_name: str, link: str) -> str:
-    return (f'Одноразовая ссылка для приглашения в команду "{team_name}":\n{link}\n\n'
-            "Она действует 2 минуты и перестанет работать после первого вступления.")
+    return (f'Ссылка для приглашения в команду "{team_name}":\n{link}\n\n'
+            "Она действует 48 часов и позволяет вступить не более 15 участникам.")
 
 
 def team_header(team_name: str, body: str) -> str:
