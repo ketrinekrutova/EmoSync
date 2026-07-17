@@ -23,9 +23,7 @@ def month_prefix() -> str:
 
 
 def last_n_days(day: str, n: int) -> list[str]:
-    """n calendar days ending at and including `day`, oldest first. Surveys
-    fire every day (including weekends), so streak logic is plain calendar
-    days rather than business days."""
+    """Return n calendar days ending at and including `day`, oldest first."""
     d = date.fromisoformat(day)
     return [(d - timedelta(days=i)).isoformat() for i in range(n - 1, -1, -1)]
 

@@ -1,8 +1,8 @@
 """Risk scoring and the MVP's three-survey red-signal rule.
 
-There are deliberately no one-day score-based red alerts. An explicit help
-request is immediately red; otherwise a response becomes a named red signal
-only on the third (or later) completed survey when either:
+A response is immediately red when at least two answer dimensions have a
+high-risk score. Otherwise it contributes to the red tier only on the third
+(or later) completed survey when either:
 
 * the same answer dimension has a concern score >= 4 in each of the last
   three completed surveys; or
@@ -28,14 +28,15 @@ FIELD_SCORES = {
 
 HISTORY_SIZE = 3
 BAD_MARK_THRESHOLD = 4
+IMMEDIATE_BAD_DIMENSIONS = 2
 HISTORY_AVERAGE_THRESHOLD = 3.0
 YELLOW_AVERAGE_THRESHOLD = 3.0
 
 SIGNAL_EMOJI = {"green": "🟢", "yellow": "🟡", "red": "🔴"}
 SCORE_SCALE_EXPLAINER = (
     "Средний балл — от 1.5 (всё хорошо) до 5.0 (максимальная тревожность). "
-    "Красный сигнал появляется, если один плохой показатель повторился в 3 опросах "
-    "или средний балл за последние 3 опроса выше 3."
+    "Красный сигнал появляется сразу при двух плохих показателях, если один плохой "
+    "показатель повторился в 3 опросах или средний балл последних 3 опросов выше 3."
 )
 
 
@@ -50,13 +51,20 @@ def _repeated_bad_mark(rows) -> bool:
     )
 
 
+def _bad_dimension_count(row) -> int:
+    return sum(
+        FIELD_SCORES[field][row[field]] >= BAD_MARK_THRESHOLD
+        for field in db.ANSWER_FIELDS
+    )
+
+
 async def evaluate(user_id: int, team_id: int, day: str, row=None) -> tuple[str, str | None]:
     if row is None:
         row = await db.get_response(user_id, team_id, day)
     if row is None or not db.is_complete(row):
         return "green", None
-    if row["need_help"] == 1:
-        return "red", "explicit_help"
+    if _bad_dimension_count(row) >= IMMEDIATE_BAD_DIMENSIONS:
+        return "red", "multiple_bad_marks"
 
     history = await db.get_last_completed_responses(user_id, team_id, day, HISTORY_SIZE)
     if len(history) < HISTORY_SIZE:

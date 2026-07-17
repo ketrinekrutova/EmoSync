@@ -33,11 +33,7 @@ async def today_report(message: Message) -> None:
     team = await _get_admin_active_team(message)
     if team is None:
         return
-    kb = keyboards.detail_kb("today", team["id"])
-    alert = await reports.build_today_alert(team)
-    await _answer_long(message, await reports.build_today_report(team), reply_markup=None if alert else kb)
-    if alert:
-        await _answer_long(message, alert, reply_markup=kb)
+    await _answer_long(message, await reports.build_today_report(team))
 
 
 @router.message(F.text == keyboards.BTN_WEEK)

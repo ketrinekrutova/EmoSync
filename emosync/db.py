@@ -159,6 +159,14 @@ async def update_survey_time(team_id: int, hhmm: str) -> None:
     await _db().commit()
 
 
+async def get_last_survey_day(team_id: int) -> Optional[str]:
+    cur = await _db().execute(
+        "SELECT MAX(day) AS day FROM responses WHERE team_id = ?", (team_id,)
+    )
+    row = await cur.fetchone()
+    return row["day"] if row else None
+
+
 # --- memberships -------------------------------------------------------------
 
 async def get_memberships(tg_id: int) -> list[aiosqlite.Row]:
@@ -479,9 +487,8 @@ def is_complete(row: aiosqlite.Row) -> bool:
 async def get_responses_for_day(team_id: int, day: str) -> list[aiosqlite.Row]:
     cur = await _db().execute(
         """
-        SELECT r.*, m.name AS name
+        SELECT r.*
         FROM responses r
-        JOIN memberships m ON m.tg_id = r.user_id AND m.team_id = r.team_id
         WHERE r.team_id = ? AND r.day = ?
         """,
         (team_id, day),
@@ -492,9 +499,8 @@ async def get_responses_for_day(team_id: int, day: str) -> list[aiosqlite.Row]:
 async def get_responses_for_range(team_id: int, start_day: str, end_day: str) -> list[aiosqlite.Row]:
     cur = await _db().execute(
         """
-        SELECT r.*, m.name AS name
+        SELECT r.*
         FROM responses r
-        JOIN memberships m ON m.tg_id = r.user_id AND m.team_id = r.team_id
         WHERE r.team_id = ? AND r.day BETWEEN ? AND ?
         ORDER BY r.day
         """,
@@ -506,9 +512,8 @@ async def get_responses_for_range(team_id: int, start_day: str, end_day: str) ->
 async def get_responses_for_month(team_id: int, month_prefix: str) -> list[aiosqlite.Row]:
     cur = await _db().execute(
         """
-        SELECT r.*, m.name AS name
+        SELECT r.*
         FROM responses r
-        JOIN memberships m ON m.tg_id = r.user_id AND m.team_id = r.team_id
         WHERE r.team_id = ? AND r.day LIKE ?
         ORDER BY r.day
         """,

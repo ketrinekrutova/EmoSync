@@ -1,11 +1,12 @@
 import logging
+from datetime import date
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from emosync import config, db, keyboards, reports, risk, texts, utils
+from emosync import config, db, keyboards, reports, texts, utils
 
 log = logging.getLogger(__name__)
 
@@ -81,50 +82,27 @@ async def send_survey_to_user(bot: Bot, member) -> None:
         )
 
 
-async def retry_pending_red_alerts(bot: Bot) -> None:
-    """Discover and retry every completed response without a final alert state."""
-    for row in await db.get_completed_alert_candidates():
-        try:
-            signal, reason = await risk.evaluate(
-                row["user_id"], row["team_id"], row["day"], row=row
-            )
-            if signal != "red":
-                # Persist that this completion was evaluated and needs no alert.
-                await db.mark_red_alert_sent(row["user_id"], row["team_id"], row["day"])
-                continue
-            if not await db.claim_red_alert(row["user_id"], row["team_id"], row["day"]):
-                continue
-            details = reports.format_response_details(row)
-            note = (
-                f"Средний балл: {risk.average(row):.1f} из 5. "
-                f"Причина: {reason}."
-            )
-            sent = await _safe_send(
-                bot,
-                row["admin_id"],
-                texts.red_alert(row["team_name"], row["name"], details, note),
-            )
-            if sent:
-                await db.mark_red_alert_sent(row["user_id"], row["team_id"], row["day"])
-            else:
-                await db.release_red_alert(row["user_id"], row["team_id"], row["day"])
-        except Exception:
-            log.exception(
-                "failed to process red alert for user=%s team=%s day=%s",
-                row["user_id"], row["team_id"], row["day"],
-            )
+def is_survey_due(last_survey_day: str | None, day: date) -> bool:
+    """Allow retries today and a new survey no sooner than two days later."""
+    if last_survey_day is None:
+        return True
+    days_since_last_survey = (day - date.fromisoformat(last_survey_day)).days
+    return days_since_last_survey == 0 or days_since_last_survey >= 2
 
 
 async def dispatch_surveys(bot: Bot) -> None:
-    await retry_pending_red_alerts(bot)
     if utils.now().weekday() >= 5 and not config.SURVEYS_ON_WEEKENDS:
         return
 
-    hhmm = utils.now().strftime("%H:%M")
+    current = utils.now()
+    hhmm = current.strftime("%H:%M")
     # Poll every minute and catch up all teams already due today. The delivery
     # claim makes this restart-safe and prevents duplicate prompts.
     teams = [t for t in await db.get_all_teams() if t["survey_time"] <= hhmm]
     for team in teams:
+        last_survey_day = await db.get_last_survey_day(team["id"])
+        if not is_survey_due(last_survey_day, current.date()):
+            continue
         members = await db.get_team_members(team["id"])
         for member in members:
             try:
@@ -156,10 +134,7 @@ async def send_weekly_digests(bot: Bot) -> None:
 async def send_monthly_digests(bot: Bot) -> None:
     for team in await db.get_all_teams():
         admin_text = await reports.build_month_report_admin(team)
-        await _safe_send(
-            bot, team["admin_id"], admin_text,
-            reply_markup=keyboards.detail_kb("month", team["id"]),
-        )
+        await _safe_send(bot, team["admin_id"], admin_text)
 
 
 def setup_scheduler(bot: Bot) -> AsyncIOScheduler:

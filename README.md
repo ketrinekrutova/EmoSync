@@ -11,7 +11,7 @@ The immediate goal is to test the MVP with real Telegram flows, find bugs, and v
 The current testing priorities are:
 
 1. Make the bot reproducible with Docker Compose.
-2. Exercise team creation, invitation, survey delivery, answers, alerts, and reports.
+2. Exercise team creation, invitation, survey delivery, answers, and anonymous reports.
 3. Review the implementation for functional bugs, privacy risks, misleading behavior, and critical product decisions.
 4. Produce a prioritized fix list before adding larger features.
 
@@ -19,7 +19,7 @@ The current testing priorities are:
 
 ### Team lead
 
-The lead creates a team, invites members, chooses the survey time, watches team reports, and receives a named alert when the bot detects that a member may need support.
+The lead creates a team, invites members, chooses the survey time, and watches anonymous team reports. Individual answers and identities are never shown in reports.
 
 ### Team member
 
@@ -30,9 +30,9 @@ A member joins through an invitation link and answers a short recurring survey a
 1. A lead starts the bot and creates a team.
 2. The bot generates a Telegram invitation link.
 3. Members join the team through that link.
-4. On weekdays, the bot sends each non-lead member four short questions at the team's configured time.
+4. Every two days on weekdays, the bot sends each non-lead member four short questions at the team's configured time.
 5. The bot scores completed answers and detects potentially concerning states.
-6. The lead can see team reports and receives an immediate alert for red signals.
+6. The lead can see only anonymous team-level statistics. Weekly statistics are shown when at least 70% of team members completed at least 2 of 3 surveys; otherwise the bot reports the participation percentage.
 7. Weekly and monthly digests summarize the previous completed week and month.
 
 There is no manual **Start survey** button in the current code. Surveys are initiated automatically by the scheduler. The product should keep this automatic flow and should not add a manual start button at this stage.
@@ -46,9 +46,9 @@ The survey collects:
 - presence of blockers;
 - an explicit request for help.
 
-A member becomes a red signal after any concerning mark repeats in three consecutive completed surveys (for example, 5/5 or 4/5), when the overall score across three consecutive completed surveys is worse than 3/5, or when the member explicitly requests help.
+A response contributes to the red tier immediately when at least two metrics are high-risk. Otherwise it becomes red after a concerning mark repeats in three consecutive completed surveys, or when the overall score across three consecutive completed surveys is worse than 3/5.
 
-Individual answers and names are visible to the lead only for red signals. All other reporting is aggregate. Team leads do not complete surveys themselves. The MVP uses one shared configured timezone for every team.
+Risk tiers are calculated internally and included only in anonymous team aggregates. Individual answers and names are never attached to survey results. Team leads do not complete surveys themselves. The MVP uses one shared configured timezone for every team.
 
 Invitation links expire after 48 hours or after 15 successful joins, whichever comes first. A lead can generate a fresh link from the menu. Members can leave a team from their profile, and a lead can remove members from the participant list.
 

@@ -2,8 +2,10 @@ import os
 import asyncio
 import tempfile
 import unittest
+from datetime import date
+from unittest.mock import patch
 
-from emosync import db, risk
+from emosync import db, reports, risk, scheduler
 
 
 class SurveyCoreTests(unittest.IsolatedAsyncioTestCase):
@@ -85,13 +87,18 @@ class SurveyCoreTests(unittest.IsolatedAsyncioTestCase):
         await db.mark_red_alert_sent(10, team_id, "2026-07-10")
         self.assertEqual(await db.get_completed_alert_candidates(), [])
 
-    async def test_no_single_bad_day_red_except_explicit_help(self):
-        row = await self._complete("2026-07-10", (2, 2, 1, 0))
+    async def test_immediate_red_requires_multiple_bad_dimensions(self):
+        row = await self._complete("2026-07-10", (2, 0, 0, 0))
         self.assertEqual(await risk.evaluate(10, 20, "2026-07-10", row), ("green", None))
         help_row = await self._complete("2026-07-11", (0, 0, 0, 1))
         self.assertEqual(
             await risk.evaluate(10, 20, "2026-07-11", help_row),
-            ("red", "explicit_help"),
+            ("green", None),
+        )
+        multiple_bad = await self._complete("2026-07-12", (2, 2, 0, 0))
+        self.assertEqual(
+            await risk.evaluate(10, 20, "2026-07-12", multiple_bad),
+            ("red", "multiple_bad_marks"),
         )
 
     async def test_same_bad_dimension_across_last_three_completed_surveys(self):
@@ -104,14 +111,92 @@ class SurveyCoreTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_three_response_overall_mean_strictly_above_three(self):
-        await self._complete("2026-07-01", (2, 2, 0, 0))
-        await self._complete("2026-07-04", (0, 2, 1, 0))
-        row = await self._complete("2026-07-12", (2, 0, 1, 0))
+        await self._complete("2026-07-01", (2, 2, 1, 1))
+        await self._complete("2026-07-04", (2, 2, 1, 0))
+        row = await self._complete("2026-07-12", (0, 0, 0, 1))
         self.assertGreater(sum(risk.average(r) for r in await db.get_last_completed_responses(10, 20, "2026-07-12")) / 3, 3)
         self.assertEqual(
             await risk.evaluate(10, 20, "2026-07-12", row),
             ("red", "three_survey_average"),
         )
+
+    async def test_reports_accept_seventy_percent_and_hide_names(self):
+        day = "2026-07-10"
+        team_id = await db.create_team("Team", "report01", 99, "17:00")
+        await db.create_membership(99, team_id, "Lead", "admin")
+        for user_id in range(1, 11):
+            await db.create_membership(user_id, team_id, f"Person {user_id}", "member")
+            await db.ensure_response_row(user_id, team_id, day)
+
+        async def complete(user_id: int) -> None:
+            for field, value in zip(db.ANSWER_FIELDS, (0, 0, 0, 0)):
+                accepted, _row = await db.submit_expected_answer(
+                    user_id, team_id, day, field, value
+                )
+                self.assertTrue(accepted)
+
+        for user_id in range(1, 7):
+            await complete(user_id)
+
+        team = await db.get_team(team_id)
+        with patch("emosync.reports.utils.today_str", return_value=day):
+            report = await reports.build_today_report(team)
+        self.assertIn("ответили 60%", report)
+        self.assertIn("Статистика не сформирована", report)
+        self.assertNotIn("Настроение:", report)
+
+        await complete(7)
+        with patch("emosync.reports.utils.today_str", return_value=day):
+            report = await reports.build_today_report(team)
+        self.assertIn("Ответили: 7 из 10 (70%)", report)
+        self.assertIn("Настроение:", report)
+        self.assertNotIn("Person", report)
+        self.assertNotIn("Lead", report)
+
+    async def test_weekly_participation_requires_seventy_percent_to_complete_two_of_three(self):
+        days = ("2026-07-06", "2026-07-08", "2026-07-10")
+        team_id = await db.create_team("Team", "weekly01", 99, "17:00")
+        await db.create_membership(99, team_id, "Lead", "admin")
+        for user_id in range(1, 11):
+            await db.create_membership(user_id, team_id, f"Person {user_id}", "member")
+            for day in days:
+                await db.ensure_response_row(user_id, team_id, day)
+
+        async def complete(user_id: int, day: str) -> None:
+            for field, value in zip(db.ANSWER_FIELDS, (0, 0, 0, 0)):
+                accepted, _row = await db.submit_expected_answer(
+                    user_id, team_id, day, field, value
+                )
+                self.assertTrue(accepted)
+
+        for user_id in range(1, 7):
+            for day in days:
+                await complete(user_id, day)
+        for user_id in range(7, 11):
+            await complete(user_id, days[0])
+
+        team = await db.get_team(team_id)
+        with patch("emosync.reports.week_period", return_value=(days[0], days[-1])):
+            week_report = await reports.build_week_report_admin(team)
+        self.assertIn("60% сотрудников ответили минимум на 2 из 3", week_report)
+        self.assertIn("Статистика не сформирована", week_report)
+
+        await complete(7, days[1])
+        with patch("emosync.reports.week_period", return_value=(days[0], days[-1])):
+            week_report = await reports.build_week_report_admin(team)
+        self.assertIn("7 из 10 сотрудников (70%)", week_report)
+        self.assertIn("анонимны", week_report)
+        self.assertNotIn("Person", week_report)
+
+
+class SurveyScheduleTests(unittest.TestCase):
+    def test_new_survey_is_due_no_sooner_than_two_days_after_last_one(self):
+        self.assertTrue(scheduler.is_survey_due(None, date(2026, 7, 13)))
+        self.assertTrue(scheduler.is_survey_due("2026-07-13", date(2026, 7, 13)))
+        self.assertFalse(scheduler.is_survey_due("2026-07-13", date(2026, 7, 14)))
+        self.assertTrue(scheduler.is_survey_due("2026-07-13", date(2026, 7, 15)))
+        self.assertFalse(scheduler.is_survey_due("2026-07-15", date(2026, 7, 16)))
+        self.assertTrue(scheduler.is_survey_due("2026-07-15", date(2026, 7, 17)))
 
 
 if __name__ == "__main__":

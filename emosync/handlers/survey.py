@@ -2,29 +2,13 @@ from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import CallbackQuery
 
-from emosync import db, keyboards, reports, risk, texts, utils
+from emosync import db, keyboards, texts, utils
 
 router = Router()
 
 
 async def _reject(callback: CallbackQuery) -> None:
     await callback.answer(texts.stale_survey_alert(), show_alert=True)
-
-
-async def _send_red_alert(bot: Bot, team, membership, row, day: str) -> None:
-    signal, reason = await risk.evaluate(membership["tg_id"], team["id"], day, row=row)
-    if signal != "red" or not await db.claim_red_alert(membership["tg_id"], team["id"], day):
-        return
-    details = reports.format_response_details(row)
-    note = f"Средний балл сегодня: {risk.average(row):.1f} из 5. Причина: {reason}."
-    try:
-        await bot.send_message(
-            team["admin_id"], texts.red_alert(team["name"], membership["name"], details, note)
-        )
-        await db.mark_red_alert_sent(membership["tg_id"], team["id"], day)
-    except Exception:
-        await db.release_red_alert(membership["tg_id"], team["id"], day)
-        raise
 
 
 @router.callback_query(F.data.startswith("q:"))
@@ -59,13 +43,6 @@ async def handle_answer(callback: CallbackQuery, bot: Bot) -> None:
     accepted, row = await db.submit_expected_answer(tg_id, team_id, today, field, value)
     if not accepted or row is None:
         await _reject(callback)
-        # A repeat click on the final button is also the manual retry path for
-        # an alert whose Telegram delivery failed after the answer committed.
-        if row is not None and db.is_complete(row) and field == db.ANSWER_FIELDS[-1]:
-            try:
-                await _send_red_alert(bot, team, membership, row, today)
-            except (TelegramForbiddenError, TelegramBadRequest):
-                pass
         return
 
     # The prior prompt's delivery lease has served its purpose. Releasing it
@@ -102,13 +79,9 @@ async def handle_answer(callback: CallbackQuery, bot: Bot) -> None:
                 raise
         return
 
-    # Lead notification and member acknowledgement are independent deliveries:
-    # either one failing must not suppress the other. The scheduler also scans
-    # completed responses and retries every unsent red alert.
-    try:
-        await _send_red_alert(bot, team, membership, row, today)
-    except (TelegramForbiddenError, TelegramBadRequest):
-        pass
+    # Individual alerts are intentionally suppressed: leads only see anonymous
+    # team-level aggregates after the participation threshold is reached.
+    await db.mark_red_alert_sent(tg_id, team_id, today)
     try:
         await bot.send_message(tg_id, texts.team_header(team["name"], texts.THANKS_TEXT))
     except (TelegramForbiddenError, TelegramBadRequest):
